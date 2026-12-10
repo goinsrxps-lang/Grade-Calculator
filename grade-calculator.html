@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grade Calculator</title>
+<meta name="claude:search" content="A weighted grade calculator for several classes. Each class has its own folder tab with categories, scores and weights, showing the percentage, letter grade and average needed to reach a target. An All classes tab lists every grade at once. Gradebook styling with red-pen marks.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Caveat:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f2f6f0;--field:#fff;--ink:#1c2b28;--muted:#53655f;--rule:#bfcfbd;--pen:#bd2535;color-scheme:light}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#131a19;--field:#1d2725;--ink:#e5eee8;--muted:#a3b5ae;--rule:#374844;--pen:#ff8088;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#131a19;--field:#1d2725;--ink:#e5eee8;--muted:#a3b5ae;--rule:#374844;--pen:#ff8088;color-scheme:dark}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Atkinson Hyperlegible",system-ui,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+h1{font-size:1.5rem;margin:0}
+h2{font-size:1.15rem;margin:2rem 0 .5rem}
+p{margin:0}
+input,button{font:inherit;color:inherit;width:100%;min-width:0;min-height:2.75rem;padding:0 .6rem;background:var(--field);border:1px solid var(--rule);border-radius:6px}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--pen);outline-offset:1px}
+nav{display:flex;gap:.25rem;overflow-x:auto;margin-top:1rem;padding:3px 3px 0;border-bottom:3px solid var(--rule)}
+nav button{flex:none;width:auto;max-width:12rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:transparent;border-bottom:0;border-radius:10px 10px 0 0}
+nav button[aria-current]{background:var(--rule);font-weight:700}
+#list{display:grid;gap:.5rem;margin:1rem 0}
+.card{display:grid;grid-template-columns:3.5rem minmax(0,1fr) auto;gap:.75rem;align-items:center;padding:.6rem .8rem;text-align:left;overflow-wrap:anywhere}
+.mark{font:700 2.25rem/1 Caveat,cursive;color:var(--pen);text-align:center}
+#cname{margin-top:1rem;font-size:1.15rem;font-weight:700}
+.result{display:flex;align-items:center;gap:1.25rem;padding:1.25rem 0;border-bottom:2px solid var(--rule)}
+#letter{flex:none;display:grid;place-items:center;width:6.5rem;height:6rem;font:700 3.5rem/1 Caveat,cursive;color:var(--pen);border:3px solid var(--pen);border-radius:48% 52% 45% 55%;transform:rotate(-6deg)}
+#pct{font-size:2rem;font-weight:700}
+.muted{color:var(--muted)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 4.5rem 4.5rem 2.5rem;gap:.4rem;margin-bottom:.4rem}
+.head{margin-top:1rem;font-size:.85rem;color:var(--muted)}
+#add,#del{width:auto;padding:0 1rem}
+#del{margin-top:2rem;color:var(--pen)}
+#target{width:6rem;margin:0 .4rem}
+#need{margin-top:.75rem;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>Grade calculator</h1>
+<nav id="tabs" aria-label="Classes"></nav>
+<section id="all">
+  <div id="list"></div>
+  <p id="empty" class="muted">No classes yet. Tap “+ Class” to add one.</p>
+</section>
+<section id="class">
+  <input id="cname" aria-label="Class name" placeholder="Class name">
+  <div class="result" aria-live="polite">
+    <div id="letter">–</div>
+    <div><p id="pct"></p><p id="note" class="muted"></p></div>
+  </div>
+  <div class="row head"><span>Category</span><span>Score %</span><span>Weight %</span></div>
+  <div id="rows"></div>
+  <button type="button" id="add">Add category</button>
+  <h2>What do I need on the rest?</h2>
+  <label>I want at least <input id="target" type="number" min="0" step="any" inputmode="decimal">%</label>
+  <p id="need" aria-live="polite"></p>
+  <button type="button" id="del">Delete class</button>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = "grade-calc-v2";
+const SCALE = [[93,"A"],[90,"A−"],[87,"B+"],[83,"B"],[80,"B−"],[77,"C+"],[73,"C"],[70,"C−"],[67,"D+"],[63,"D"],[60,"D−"],[0,"F"]];
+const num = v => { const n = parseFloat(v); return n >= 0 ? n : null; };
+const round = n => Math.round(n * 10000) / 10000;
+const blank = name => ({ name, target: "90", rows: [["Homework","",""],["Midterms","",""],["Final exam","",""]] });
+let armed = false;
+
+let state = null;
+try {
+  state = JSON.parse(localStorage.getItem(KEY));
+  const old = !state && JSON.parse(localStorage.getItem("grade-calc"));
+  if (old) state = { classes: [{ name: "Class 1", target: old.target, rows: old.rows }], active: 0 };
+} catch (e) {}
+if (!state || !state.classes) state = { classes: [blank("Class 1")], active: 0 };
+
+const current = () => state.classes[state.active];
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+const btn = (text, onClick, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = onClick; return b; };
+const go = i => { state.active = i; render(); save(); };
+const tab = (text, i) => { const b = btn(text, () => go(i)); if (i === state.active) b.setAttribute("aria-current", "page"); return b; };
+
+function calc(c) {
+  let points = 0, done = 0, total = 0;
+  for (const [, s, w] of c.rows) {
+    const score = num(s), weight = num(w);
+    if (weight === null) continue;
+    total += weight;
+    if (score !== null) { points += score * weight; done += weight; }
+  }
+  done = round(done);
+  total = round(total);
+  const grade = done ? Math.round(points / done * 100) / 100 : null;
+  return { points, done, total, grade, letter: done ? SCALE.find(([min]) => grade >= min)[1] : "–" };
+}
+
+function addRow(r) {
+  const row = el("div", "", "row");
+  row.innerHTML = '<input aria-label="Category name" placeholder="Name">' +
+    '<input aria-label="Score percent" type="number" min="0" step="any" inputmode="decimal">' +
+    '<input aria-label="Weight percent" type="number" min="0" step="any" inputmode="decimal">' +
+    '<button type="button" aria-label="Remove category">×</button>';
+  row.querySelectorAll("input").forEach((input, i) => {
+    input.value = r[i];
+    input.oninput = () => { r[i] = input.value; update(); };
+  });
+  row.querySelector("button").onclick = () => { current().rows.splice(current().rows.indexOf(r), 1); row.remove(); update(); };
+  $("rows").append(row);
+}
+
+function update() {
+  const c = current();
+  const { points, done, total, grade, letter } = calc(c);
+  $("letter").textContent = letter;
+  $("pct").textContent = done ? grade.toFixed(2) + "%" : "No grade yet";
+  $("note").textContent = total > 100 ? `Weights add up to ${total}%. Check that they total 100% or less.`
+    : done ? `Based on ${done}% of the course.`
+    : "Enter a score and a weight.";
+
+  const target = num(c.target);
+  const left = round(100 - done);
+  let msg;
+  if (total > 100) msg = "Fix the weights first.";
+  else if (!done) msg = "Add a graded category to see this.";
+  else if (target === null) msg = "Enter a target percentage.";
+  else if (left <= 0) msg = points / 100 >= target - 0.000001 ? "Everything is graded, and you reached your target." : "Everything is graded, and you’re below that target.";
+  else {
+    const need = (target * 100 - points) / left;
+    if (need <= 0) msg = `You’ve already secured it, even with 0% on the remaining ${left}%.`;
+    else msg = `Average ${(Math.ceil(need * 100 - 0.000001) / 100).toFixed(2)}% on the remaining ${left}%.` + (need > 100 ? " That would take extra credit." : "");
+  }
+  $("need").textContent = msg;
+  save();
+}
+
+function render() {
+  const c = current();
+  armed = false;
+  $("del").textContent = "Delete class";
+  $("tabs").replaceChildren(
+    tab("All classes", -1),
+    ...state.classes.map((k, i) => tab(k.name || "Untitled", i)),
+    btn("+ Class", () => { state.classes.push(blank("Class " + (state.classes.length + 1))); go(state.classes.length - 1); $("cname").select(); })
+  );
+  $("tabs").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  $("all").hidden = !!c;
+  $("class").hidden = !c;
+  if (!c) {
+    $("empty").hidden = state.classes.length > 0;
+    $("list").replaceChildren(...state.classes.map((k, i) => {
+      const { grade, letter } = calc(k);
+      const card = btn("", () => go(i), "card");
+      card.append(el("span", letter, "mark"), el("span", k.name || "Untitled"), el("span", grade === null ? "No grade yet" : grade.toFixed(2) + "%"));
+      return card;
+    }));
+    return;
+  }
+  $("cname").value = c.name;
+  $("target").value = c.target;
+  $("rows").replaceChildren();
+  c.rows.forEach(r => addRow(r));
+  update();
+}
+
+$("cname").oninput = () => {
+  current().name = $("cname").value;
+  $("tabs").children[state.active + 1].textContent = current().name || "Untitled";
+  save();
+};
+$("target").oninput = () => { current().target = $("target").value; update(); };
+$("add").onclick = () => {
+  const r = ["","",""];
+  current().rows.push(r);
+  addRow(r);
+  update();
+  $("rows").lastChild.querySelector("input").focus();
+};
+$("del").onclick = () => {
+  if (!armed) { armed = true; $("del").textContent = "Tap again to delete"; return; }
+  state.classes.splice(state.active, 1);
+  go(-1);
+};
+render();
+</script>
+</body>
+</html>
