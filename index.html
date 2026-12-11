@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <title>Grade Calculator</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="apple-touch-icon" href="icon-180.png?v=2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Grades">
-<meta name="claude:search" content="A weighted grade calculator for several classes. Each class has its own folder tab with categories, scores and weights, showing the percentage, letter grade and average needed to reach a target. It handles extra credit and has a final exam slider and a grade history chart, with a Basic, Standard or per-assignment mode chosen for each class. An All classes tab lists every grade at once. Gradebook styling with red-pen marks.">
+<meta name="claude:search" content="A weighted grade calculator for several classes. Each class has its own folder tab with categories, scores and weights, showing the percentage, letter grade and average needed to reach a target. It handles extra credit and has a final exam slider and a grade history chart, with a Basic, Standard or per-assignment mode chosen for each class, plus color and backup settings. An All classes tab lists every grade at once. Gradebook styling with red-pen marks.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Caveat:wght@700&display=swap" rel="stylesheet">
 <style>
@@ -68,17 +68,40 @@ select{font:inherit;color:inherit;width:100%;min-width:0;min-height:2.75rem;back
 .cathead{grid-template-columns:minmax(0,1fr) 5.5rem 2.5rem}
 .item{grid-template-columns:minmax(0,1fr) 4rem 4rem 2.5rem}
 input:disabled{opacity:.6}
+header{display:flex;justify-content:space-between;align-items:center}
+#gear{width:2.75rem;flex:none;padding:0;font-size:1.5rem}
+.cap{margin:0 0 .4rem;font-size:.9rem;color:var(--pen)}
+.choices{display:flex;flex-wrap:wrap;gap:.4rem}
+.choices button,#copy,#restore,#done{width:auto;padding:0 .9rem}
+[aria-pressed="true"]{border:2px solid var(--pen)}
+textarea{width:100%;margin:.5rem 0;padding:.5rem;font:inherit;color:inherit;background:var(--field);border:1px solid var(--rule);border-radius:6px}
+#done{display:block;margin-top:2rem}
+:root[data-color="blue"]{--pen:light-dark(#1d5fbf,#7fb2ff);--bg:light-dark(#eef3fb,#10151f);--rule:light-dark(#c3d3ec,#2f4160);--field:light-dark(#fff,#1a2130)}
+:root[data-color="purple"]{--pen:light-dark(#6d3fb8,#c3a0ff);--bg:light-dark(#f5f1fb,#16111f);--rule:light-dark(#d8cbef,#43335f);--field:light-dark(#fff,#211a2e)}
+:root[data-color="gold"]{--pen:light-dark(#7a5c00,#e8c35a);--bg:light-dark(#faf6e9,#141209);--rule:light-dark(#e4d5a3,#4a4020);--field:light-dark(#fff,#211e10)}
 </style>
 </head>
 <body>
 <main>
-<h1>Grade calculator</h1>
+<header><h1>Grade calculator</h1><button type="button" id="gear" aria-label="Settings">⚙︎</button></header>
 <nav id="tabs" aria-label="Classes"></nav>
 <section id="modes">
   <h2 id="modetitle">Choose a mode</h2>
   <button type="button" data-mode="basic"><strong>Basic</strong><span>Category scores, weights and your grade. Nothing else.</span></button>
   <button type="button" data-mode="standard"><strong>Standard</strong><span>Adds targets, the final slider, extra credit and history.</span></button>
   <button type="button" data-mode="items"><strong>Assignments</strong><span>Enter each assignment, and category scores calculate themselves.</span></button>
+</section>
+<section id="settings">
+  <h2>Appearance</h2>
+  <div class="choices"><button type="button" data-look="auto">Auto</button><button type="button" data-look="light">Light</button><button type="button" data-look="dark">Dark</button></div>
+  <h2>Color</h2>
+  <div class="choices"><button type="button" data-color="red">Red</button><button type="button" data-color="blue">Blue</button><button type="button" data-color="purple">Purple</button><button type="button" data-color="gold">Gold</button></div>
+  <h2>Backup</h2>
+  <p class="muted">Copy this text somewhere safe. To restore, paste it here and tap Restore.</p>
+  <textarea id="backup" rows="4" aria-label="Backup text"></textarea>
+  <button type="button" id="copy">Copy backup</button>
+  <button type="button" id="restore">Restore</button>
+  <button type="button" id="done">Done</button>
 </section>
 <section id="all">
   <div id="list"></div>
@@ -194,7 +217,7 @@ function addRow(r) {
     '<button type="button" aria-label="Remove category">×</button>';
   row.querySelectorAll("input").forEach((input, i) => {
     input.value = r[i];
-    input.oninput = () => { r[i] = input.value; if (i === 0) renderExtras(); update(); };
+    input.oninput = () => { if (i === 2) capWeight(r, input); r[i] = input.value; if (i === 0) renderExtras(); update(); };
   });
   row.querySelector("button").onclick = () => removeRow(r, row);
   const auto = itemScore(r);
@@ -250,6 +273,24 @@ function renderExtras() {
   }));
 }
 
+const hostTheme = document.documentElement.dataset.theme;
+function applyTheme() {
+  const root = document.documentElement;
+  const look = state.look === "light" || state.look === "dark" ? state.look : hostTheme;
+  if (look) root.dataset.theme = look; else delete root.dataset.theme;
+  root.dataset.color = state.color || "red";
+}
+
+function capWeight(r, input) {
+  const others = current().rows.reduce((sum, x) => sum + (x === r ? 0 : num(x[2]) || 0), 0);
+  const room = Math.max(0, round(100 - others));
+  document.querySelector(".cap")?.remove();
+  if (num(input.value) > room) {
+    input.value = room;
+    input.parentElement.after(el("p", `Capped at ${room}%. Weights can’t total more than 100%.`, "cap"));
+  }
+}
+
 function removeRow(r, node) {
   const c = current();
   c.rows.splice(c.rows.indexOf(r), 1);
@@ -276,7 +317,7 @@ function addCategory(r) {
   name.value = r[0];
   weight.value = r[2];
   name.oninput = () => { r[0] = name.value; renderExtras(); update(); };
-  weight.oninput = () => { r[2] = weight.value; update(); };
+  weight.oninput = () => { capWeight(r, weight); r[2] = weight.value; update(); };
   remove.onclick = () => removeRow(r, box);
   add.onclick = () => {
     const a = ["", "", ""];
@@ -331,7 +372,16 @@ function render() {
     btn("+ Class", () => { state.classes.push(blank("Class " + (state.classes.length + 1))); go(state.classes.length - 1); $("cname").select(); })
   );
   $("tabs").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  $("all").hidden = !!c || state.active === "mode";
+  $("all").hidden = !!c || typeof state.active === "string";
+  $("settings").hidden = state.active !== "settings";
+  applyTheme();
+  if (state.active === "settings") {
+    $("backup").value = JSON.stringify({ ...state, active: -1 });
+    $("copy").textContent = "Copy backup";
+    $("restore").textContent = "Restore";
+  }
+  document.querySelectorAll("[data-look]").forEach(b => b.setAttribute("aria-pressed", b.dataset.look === (state.look || "auto")));
+  document.querySelectorAll("button[data-color]").forEach(b => b.setAttribute("aria-pressed", b.dataset.color === (state.color || "red")));
   $("modes").hidden = state.active !== "mode";
   const picking = state.classes[state.back];
   $("modetitle").textContent = `Mode for ${picking?.name || "this class"}`;
@@ -384,6 +434,26 @@ $("del").onclick = () => {
 };
 $("final").onchange = () => { current().finalId = $("final").value; update(); };
 $("slider").oninput = whatIf;
+$("gear").onclick = () => {
+  if (state.active === "settings") return go(state.prev ?? -1);
+  state.prev = state.active;
+  go("settings");
+};
+$("done").onclick = () => go(state.prev ?? -1);
+document.querySelectorAll("[data-look]").forEach(b => b.onclick = () => { state.look = b.dataset.look; go("settings"); });
+document.querySelectorAll("button[data-color]").forEach(b => b.onclick = () => { state.color = b.dataset.color; go("settings"); });
+$("copy").onclick = () => {
+  $("backup").select();
+  navigator.clipboard?.writeText($("backup").value).then(() => { $("copy").textContent = "Copied"; }, () => {});
+};
+$("restore").onclick = () => {
+  try {
+    const next = JSON.parse($("backup").value);
+    if (!Array.isArray(next.classes)) throw new Error();
+    localStorage.setItem(KEY, JSON.stringify(next));
+    location.reload();
+  } catch (e) { $("restore").textContent = "Couldn’t restore that text"; }
+};
 $("modebtn").onclick = () => { state.back = state.active; go("mode"); };
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   const c = state.classes[state.back];
