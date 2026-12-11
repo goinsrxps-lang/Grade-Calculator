@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <title>Grade Calculator</title>
-<meta name="claude:search" content="A weighted grade calculator for several classes. Each class has its own folder tab with categories, scores and weights, showing the percentage, letter grade and average needed to reach a target. An All classes tab lists every grade at once. Gradebook styling with red-pen marks.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Grades">
+<meta name="claude:search" content="A weighted grade calculator for several classes. Each class has its own folder tab with categories, scores and weights, showing the percentage, letter grade and average needed to reach a target. It handles extra credit and has a final exam slider and a grade history chart. An All classes tab lists every grade at once. Gradebook styling with red-pen marks.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Caveat:wght@700&display=swap" rel="stylesheet">
 <style>
@@ -37,6 +42,21 @@ nav button[aria-current]{background:var(--rule);font-weight:700}
 #del{margin-top:2rem;color:var(--pen)}
 #target{width:6rem;margin:0 .4rem}
 #need{margin-top:.75rem;font-weight:700}
+select{font:inherit;color:inherit;width:100%;min-width:0;min-height:2.75rem;background:var(--field);border:1px solid var(--rule);border-radius:6px}
+#addec{width:auto;padding:0 1rem}
+#del{display:block}
+.ec{display:grid;grid-template-columns:5rem minmax(0,1fr) 2.5rem;gap:.4rem;margin:.4rem 0}
+#slider{background:transparent;border:0;padding:0;accent-color:var(--pen)}
+#what{font-size:1.15rem;font-weight:700}
+.card{row-gap:0}
+.mark{grid-row:span 2}
+.need{grid-column:2/-1;color:var(--muted)}
+#chart svg{display:block;width:100%;height:auto;margin-top:.5rem}
+#chart polyline{fill:none;stroke:var(--pen);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+#log{list-style:none;margin:.5rem 0;padding:0;max-height:15rem;overflow-y:auto}
+#log li{display:grid;grid-template-columns:minmax(0,1fr) auto 4.5rem;gap:.6rem;padding:.4rem 0;border-bottom:1px solid var(--rule)}
+#log li span:last-child{text-align:right}
+#clear{width:auto;padding:0 1rem}
 </style>
 </head>
 <body>
@@ -59,6 +79,20 @@ nav button[aria-current]{background:var(--rule);font-weight:700}
   <h2>What do I need on the rest?</h2>
   <label>I want at least <input id="target" type="number" min="0" step="any" inputmode="decimal">%</label>
   <p id="need" aria-live="polite"></p>
+  <h2>Final exam slider</h2>
+  <label>Which row is your final?<select id="final"></select></label>
+  <input id="slider" type="range" min="0" max="100" aria-label="Final exam score">
+  <p id="what" aria-live="polite"></p>
+  <p class="muted">Just a preview. Your saved scores don’t change.</p>
+  <h2>Extra credit</h2>
+  <p class="muted">Adds percentage points to one row’s score or to the course grade.</p>
+  <div id="extras"></div>
+  <button type="button" id="addec">Add extra credit</button>
+  <h2>Grade history</h2>
+  <p class="muted">Saved each time your grade changes.</p>
+  <div id="chart"></div>
+  <ul id="log"></ul>
+  <button type="button" id="clear">Clear history</button>
   <button type="button" id="del">Delete class</button>
 </section>
 </main>
@@ -68,7 +102,8 @@ const KEY = "grade-calc-v2";
 const SCALE = [[93,"A"],[90,"A−"],[87,"B+"],[83,"B"],[80,"B−"],[77,"C+"],[73,"C"],[70,"C−"],[67,"D+"],[63,"D"],[60,"D−"],[0,"F"]];
 const num = v => { const n = parseFloat(v); return n >= 0 ? n : null; };
 const round = n => Math.round(n * 10000) / 10000;
-const blank = name => ({ name, target: "90", rows: [["Homework","",""],["Midterms","",""],["Final exam","",""]] });
+const newId = () => Math.random().toString(36).slice(2, 9);
+const blank = name => ({ name, target: "90", extra: [], history: [], rows: ["Homework","Midterms","Final exam"].map(n => [n, "", "", newId()]) });
 let armed = false;
 
 let state = null;
@@ -78,26 +113,42 @@ try {
   if (old) state = { classes: [{ name: "Class 1", target: old.target, rows: old.rows }], active: 0 };
 } catch (e) {}
 if (!state || !state.classes) state = { classes: [blank("Class 1")], active: 0 };
+state.classes.forEach(c => { c.extra ||= []; c.history ||= []; c.rows.forEach(r => r[3] ||= newId()); });
 
 const current = () => state.classes[state.active];
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
 const btn = (text, onClick, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = onClick; return b; };
-const go = i => { state.active = i; render(); save(); };
+const go = i => { record(); state.active = i; render(); save(); };
 const tab = (text, i) => { const b = btn(text, () => go(i)); if (i === state.active) b.setAttribute("aria-current", "page"); return b; };
 
-function calc(c) {
-  let points = 0, done = 0, total = 0;
-  for (const [, s, w] of c.rows) {
-    const score = num(s), weight = num(w);
+const bonus = (c, to) => c.extra.reduce((sum, x) => sum + (x.to === to ? num(x.pts) || 0 : 0), 0);
+
+function calc(c, finalId, finalScore) {
+  let points = 0, done = 0, total = 0, pending = 0;
+  for (const [, s, w, id] of c.rows) {
+    const score = id === finalId ? finalScore : num(s), weight = num(w);
     if (weight === null) continue;
     total += weight;
-    if (score !== null) { points += score * weight; done += weight; }
+    if (score !== null) { points += (score + bonus(c, id)) * weight; done += weight; }
+    else pending += bonus(c, id) * weight;
   }
   done = round(done);
   total = round(total);
-  const grade = done ? Math.round(points / done * 100) / 100 : null;
-  return { points, done, total, grade, letter: done ? SCALE.find(([min]) => grade >= min)[1] : "–" };
+  const grade = done ? Math.round((points / done + bonus(c, "")) * 100) / 100 : null;
+  return { points, pending, done, total, grade, letter: done ? SCALE.find(([min]) => grade >= min)[1] : "–" };
+}
+
+function needText(c) {
+  const { points, pending, done, total, grade } = calc(c);
+  const target = num(c.target), left = round(100 - done);
+  if (total > 100) return "Fix the weights first.";
+  if (!done) return "Add a graded category to see this.";
+  if (target === null) return "Enter a target percentage.";
+  if (left <= 0) return grade >= target ? "Everything is graded, and you reached your target." : "Everything is graded, and you’re below your target.";
+  const need = ((target - bonus(c, "")) * 100 - points - pending) / left;
+  if (need <= 0) return `You’ve already secured ${target}%, even with 0% on the remaining ${left}%.`;
+  return `Average ${(Math.ceil(need * 100 - 0.000001) / 100).toFixed(2)}% on the remaining ${left}% to get ${target}%.` + (need > 100 ? " That would take extra credit." : "");
 }
 
 function addRow(r) {
@@ -108,41 +159,97 @@ function addRow(r) {
     '<button type="button" aria-label="Remove category">×</button>';
   row.querySelectorAll("input").forEach((input, i) => {
     input.value = r[i];
-    input.oninput = () => { r[i] = input.value; update(); };
+    input.oninput = () => { r[i] = input.value; if (i === 0) renderExtras(); update(); };
   });
-  row.querySelector("button").onclick = () => { current().rows.splice(current().rows.indexOf(r), 1); row.remove(); update(); };
+  row.querySelector("button").onclick = () => {
+    const c = current();
+    c.rows.splice(c.rows.indexOf(r), 1);
+    c.extra = c.extra.filter(x => x.to !== r[3]);
+    row.remove(); renderExtras(); update();
+  };
   $("rows").append(row);
 }
 
 function update() {
   const c = current();
-  const { points, done, total, grade, letter } = calc(c);
+  const { done, total, grade, letter } = calc(c);
   $("letter").textContent = letter;
   $("pct").textContent = done ? grade.toFixed(2) + "%" : "No grade yet";
   $("note").textContent = total > 100 ? `Weights add up to ${total}%. Check that they total 100% or less.`
     : done ? `Based on ${done}% of the course.`
     : "Enter a score and a weight.";
 
-  const target = num(c.target);
-  const left = round(100 - done);
-  let msg;
-  if (total > 100) msg = "Fix the weights first.";
-  else if (!done) msg = "Add a graded category to see this.";
-  else if (target === null) msg = "Enter a target percentage.";
-  else if (left <= 0) msg = points / 100 >= target - 0.000001 ? "Everything is graded, and you reached your target." : "Everything is graded, and you’re below that target.";
-  else {
-    const need = (target * 100 - points) / left;
-    if (need <= 0) msg = `You’ve already secured it, even with 0% on the remaining ${left}%.`;
-    else msg = `Average ${(Math.ceil(need * 100 - 0.000001) / 100).toFixed(2)}% on the remaining ${left}%.` + (need > 100 ? " That would take extra credit." : "");
-  }
-  $("need").textContent = msg;
+  $("need").textContent = needText(c);
+  whatIf();
   save();
+}
+
+function whatIf() {
+  const c = current(), id = $("final").value, score = Number($("slider").value);
+  const row = c.rows.find(r => r[3] === id);
+  if (!row || !num(row[2])) { $("what").textContent = "Give your final a weight to use the slider."; return; }
+  const { grade, letter } = calc(c, id, score);
+  $("what").textContent = `${score}% on the final → ${grade.toFixed(2)}% (${letter})`;
+}
+
+const option = (text, value) => { const o = el("option", text); o.value = value; return o; };
+const rowOptions = c => c.rows.map((r, i) => option(r[0] || `Row ${i + 1}`, r[3]));
+
+function renderExtras() {
+  const c = current();
+  const finalRow = c.rows.find(r => r[3] === c.finalId) || c.rows.find(r => /final/i.test(r[0])) || c.rows[c.rows.length - 1];
+  $("final").replaceChildren(...rowOptions(c));
+  if (finalRow) $("final").value = finalRow[3];
+  $("extras").replaceChildren(...c.extra.map(x => {
+    const line = el("div", "", "ec");
+    line.innerHTML = '<input type="number" min="0" step="any" inputmode="decimal" placeholder="+ %" aria-label="Extra credit points"><select aria-label="Apply to"></select><button type="button" aria-label="Remove extra credit">×</button>';
+    const [pts, to, remove] = line.children;
+    to.append(option("Course grade", ""), ...rowOptions(c));
+    pts.value = x.pts;
+    to.value = x.to;
+    pts.oninput = () => { x.pts = pts.value; update(); };
+    to.onchange = () => { x.to = to.value; update(); };
+    remove.onclick = () => { c.extra.splice(c.extra.indexOf(x), 1); renderExtras(); update(); };
+    return line;
+  }));
+}
+
+function renderHistory() {
+  const h = current().history, grades = h.map(e => e[1]);
+  const low = Math.min(...grades), high = Math.max(...grades);
+  const points = grades.map((g, i) => `${i * 300 / (grades.length - 1)},${(high + 2 - g) / (high - low + 4) * 80}`).join(" ");
+  $("chart").innerHTML = h.length < 2 ? "" : `<svg viewBox="-4 0 308 80" role="img" aria-label="Grade over time"><polyline points="${points}"/></svg><p class="muted">Low ${low.toFixed(2)}% · High ${high.toFixed(2)}%</p>`;
+  $("log").replaceChildren(...h.map(([t, g], i) => {
+    const diff = i ? g - h[i - 1][1] : 0;
+    const item = el("li", "");
+    item.append(
+      el("span", new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })),
+      el("strong", `${g.toFixed(2)}% ${SCALE.find(([min]) => g >= min)[1]}`),
+      el("span", diff ? `${diff > 0 ? "▲" : "▼"} ${Math.abs(diff).toFixed(2)}` : "")
+    );
+    return item;
+  }).reverse());
+  $("clear").hidden = !h.length;
+}
+
+function record() {
+  const c = current();
+  if (!c) return;
+  const { grade } = calc(c);
+  const last = c.history[c.history.length - 1];
+  if (grade !== null && (!last || last[1] !== grade)) {
+    c.history.push([Date.now(), grade]);
+    if (c.history.length > 50) c.history.shift();
+    save();
+  }
+  renderHistory();
 }
 
 function render() {
   const c = current();
   armed = false;
   $("del").textContent = "Delete class";
+  $("clear").textContent = "Clear history";
   $("tabs").replaceChildren(
     tab("All classes", -1),
     ...state.classes.map((k, i) => tab(k.name || "Untitled", i)),
@@ -157,6 +264,7 @@ function render() {
       const { grade, letter } = calc(k);
       const card = btn("", () => go(i), "card");
       card.append(el("span", letter, "mark"), el("span", k.name || "Untitled"), el("span", grade === null ? "No grade yet" : grade.toFixed(2) + "%"));
+      if (grade !== null) card.append(el("small", needText(k), "need"));
       return card;
     }));
     return;
@@ -165,7 +273,10 @@ function render() {
   $("target").value = c.target;
   $("rows").replaceChildren();
   c.rows.forEach(r => addRow(r));
+  renderExtras();
+  $("slider").value = num(c.rows.find(r => r[3] === $("final").value)?.[1]) ?? 80;
   update();
+  record();
 }
 
 $("cname").oninput = () => {
@@ -175,9 +286,10 @@ $("cname").oninput = () => {
 };
 $("target").oninput = () => { current().target = $("target").value; update(); };
 $("add").onclick = () => {
-  const r = ["","",""];
+  const r = ["", "", "", newId()];
   current().rows.push(r);
   addRow(r);
+  renderExtras();
   update();
   $("rows").lastChild.querySelector("input").focus();
 };
@@ -186,7 +298,18 @@ $("del").onclick = () => {
   state.classes.splice(state.active, 1);
   go(-1);
 };
+$("final").onchange = () => { current().finalId = $("final").value; update(); };
+$("slider").oninput = whatIf;
+$("class").addEventListener("change", record);
+$("class").addEventListener("click", e => { if (e.target.closest("button")) record(); });
+$("clear").onclick = () => {
+  const confirmed = $("clear").textContent === "Tap again to clear";
+  $("clear").textContent = confirmed ? "Clear history" : "Tap again to clear";
+  if (confirmed) { current().history = []; save(); }
+};
+$("addec").onclick = () => { current().extra.push({ pts: "", to: "" }); renderExtras(); update(); };
 render();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 </script>
 </body>
 </html>
